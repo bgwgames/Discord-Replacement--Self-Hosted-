@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101415">
+<title>Relay</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+ <aside class="sidebar" id="sidebar">
+  <div class="brand"><div class="brand-icon" data-icon="relay"></div><div>relay<span>.</span><small>COMMUNITY CHAT</small></div><button class="icon mobile" id="close-nav" data-icon="x" aria-label="Close navigation"></button></div>
+  <button class="workspace" id="workspace"><span class="workspace-icon" data-icon="layers"></span><span><strong id="workspace-name">Your Junctions</strong><small><i></i><span id="connection">Connecting</span></small></span><span data-icon="chevrons"></span></button>
+  <nav id="channels" aria-label="Channels"></nav>
+  <div id="voice-controls" hidden></div>
+  <div class="account" id="account"></div>
+ </aside>
+ <main class="main">
+  <header class="topbar">
+   <button class="icon mobile" id="open-nav" data-icon="menu" aria-label="Open navigation"></button>
+   <div class="channel-title" id="channel-title"><span data-icon="hash"></span><strong>general</strong></div>
+   <div class="toolbar">
+    <button class="icon" id="pins" data-icon="pin" aria-label="Pinned on this device" title="Pinned on this device"></button>
+    <button class="icon selected" id="toggle-members" data-icon="users" aria-label="Toggle member list" aria-expanded="true" title="Toggle member list"></button>
+    <button class="search-button" id="search" aria-label="Search messages" title="Search messages (Ctrl+K)"><span data-icon="search"></span><span>Search</span><kbd>Ctrl K</kbd></button>
+   </div>
+  </header>
+  <div id="conversation" class="conversation" role="region" aria-label="Conversation" tabindex="0">
+   <div id="banner"></div>
+   <div id="messages" class="messages" aria-live="polite"><p class="empty">Connecting to the workspace…</p></div>
+  </div>
+  <div id="voice-view" class="voice-view" hidden></div>
+  <div class="compose-area" id="compose-area">
+   <div class="typing" id="typing" aria-live="polite"></div>
+   <div id="compose-context"></div>
+   <form class="composer" id="composer">
+    <button class="icon attach" type="button" id="attach" data-icon="plus-circle" title="Attach a file" aria-label="Attach a file"></button>
+    <input type="file" id="upload" hidden>
+    <textarea id="draft" rows="1" maxlength="4000" placeholder="Message #general" aria-label="Message"></textarea>
+    <button class="icon emoji-button" type="button" id="emoji" data-icon="smile" title="Insert emoji" aria-label="Insert emoji"></button>
+    <button class="send" data-icon="send" title="Send message" aria-label="Send message"></button>
+   </form>
+   <div class="compose-hint"><span><kbd>Enter</kbd> to send <b>·</b> <kbd>Shift + Enter</kbd> for a new line</span><span id="message-count"></span></div>
+  </div>
+ </main>
+ <aside class="members" id="members-panel">
+  <div class="members-head"><div><span data-icon="users"></span><strong>Members</strong></div><span class="member-count" id="member-count"></span></div>
+  <div id="members"></div>
+  <button class="invite" id="invite"><span data-icon="user-plus"></span> Invite people</button>
+ </aside>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+<div id="popover" class="popover" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="media" hidden></div>
+</body>
+</html>
+

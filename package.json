@@ -1,0 +1,25 @@
+{
+  "name": "relay-workshop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "client": "electron ."
+  },
+  "dependencies": {
+    "@signalapp/libsignal-client": "0.108.7"
+  },
+  "devDependencies": {
+    "electron": "45.5.0"
+  },
+  "main": "desktop/main.mjs",
+  "overrides": {
+    "uuid": "13.0.1",
+    "zod": "4.6.7"
+  }
+}
