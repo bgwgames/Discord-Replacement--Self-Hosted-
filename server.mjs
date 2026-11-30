@@ -1,13 +1,12 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve } from 'node:path';
+import { openStorage } from './relay-storage.mjs';
 
 const env = process.env;
 const host = env.HOST || '127.0.0.1';
 const data = resolve(env.DATA_DIR || 'data/relay-v2');
-const stateFile = join(data, 'relay.json');
 const origins = new Set(['relay://app', ...(env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean)]);
 const iceServers = JSON.parse(env.ICE_SERVERS || '[]');
 if (!Array.isArray(iceServers)) throw new Error('ICE_SERVERS must be a JSON array.');
@@ -21,23 +20,51 @@ const token = () => randomBytes(24).toString('base64url');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
-const users = new Map();
-const sessions = new Map();
-const junctions = new Map();
+let users, sessions, junctions;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const relayLimit = 16 * 1024 * 1024;
 
-mkdirSync(data, { recursive: true });
-if (existsSync(stateFile)) {
-  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  for (const user of state.users) users.set(user.id, user);
-  for (const [id, session] of Object.entries(state.sessions)) sessions.set(id, session);
-  for (const junction of state.junctions) junctions.set(junction.id, junction);
+function maps(state) {
+  return {
+    users: new Map(state.users.map(user => [user.id, user])),
+    sessions: new Map(Object.entries(state.sessions)),
+    junctions: new Map(state.junctions.map(junction => [junction.id, junction])),
+  };
 }
-function save() {
-  const state = { users: [...users.values()], sessions: Object.fromEntries(sessions), junctions: [...junctions.values()] };
-  writeFileSync(stateFile + '.tmp', JSON.stringify(state), { mode: 0o600 });
-  renameSync(stateFile + '.tmp', stateFile);
+function snapshot({ users, sessions, junctions }) {
+  return { users: [...users.values()], sessions: Object.fromEntries(sessions), junctions: [...junctions.values()] };
+}
+async function initializeStorage() {
+  try {
+    const store = await openStorage({ directory: data, databaseUrl: env.DATABASE_URL,
+      requireDatabase: env.RELAY_REQUIRE_DATABASE === '1' || env.RENDER === 'true' });
+    return { store, initial: maps(await store.load()) };
+  } catch (error) {
+    console.error('Relay could not open its metadata storage. Check the storage configuration and database connectivity.',
+      error.code || error.name);
+    process.exit(1);
+  }
+}
+const { store, initial } = await initializeStorage();
+({ users, sessions, junctions } = initial);
+let writes = Promise.resolve();
+function changeMetadata(change) {
+  const operation = writes.then(async () => {
+    const draft = structuredClone({ users, sessions, junctions });
+    const value = change(draft);
+    try {
+      await store.save(snapshot(draft));
+    } catch (error) {
+      console.error('Relay metadata write failed:', error.code || error.name);
+      try { ({ users, sessions, junctions } = maps(await store.load())); }
+      catch { /* A later write can retry once the store is available. */ }
+      fail(503, 'Relay metadata storage is temporarily unavailable. Try again.');
+    }
+    ({ users, sessions, junctions } = draft);
+    return value;
+  });
+  writes = operation.catch(() => {});
+  return operation;
 }
 function json(res, value, code = 200) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -101,12 +128,11 @@ function leaveVoice(id) {
     if (!participants.size) voice.delete(room);
   }
 }
-function makeSession(user, res) {
+function issueSession(sessions, user) {
   const secret = token();
   for (const [key, session] of sessions) if (session.expires <= Date.now()) sessions.delete(key);
   sessions.set(digest(secret), { user: user.id, expires: Date.now() + 30 * 86400_000 });
-  save();
-  json(res, { token: secret, user: profile(user) });
+  return { token: secret, user: profile(user) };
 }
 function stream(res, user, active, sessionId, input) {
   const bundle = input.bundle;
@@ -176,16 +202,18 @@ async function route(req, res) {
     if (path === '/api/login') {
       const key = await scryptAsync(password, existing?.salt || 'missing-user', 64);
       if (!existing || !timingSafeEqual(key, Buffer.from(existing.key, 'hex'))) fail(401, 'Username or password is incorrect.');
-      return makeSession(existing, res);
+      return json(res, await changeMetadata(({ users, sessions }) => issueSession(sessions, users.get(existing.id))));
     }
     const name = clean(input.name, 40);
     if (!name) fail(400, 'Enter a display name.');
     const salt = token();
     const key = (await scryptAsync(password, salt, 64)).toString('hex');
-    if ([...users.values()].some(person => person.handle === handle)) fail(409, 'That username is already taken.');
-    const user = { id: randomUUID(), name, handle, salt, key, color: palette[users.size % palette.length] };
-    users.set(user.id, user);
-    return makeSession(user, res);
+    return json(res, await changeMetadata(({ users, sessions }) => {
+      if ([...users.values()].some(person => person.handle === handle)) fail(409, 'That username is already taken.');
+      const user = { id: randomUUID(), name, handle, salt, key, color: palette[users.size % palette.length] };
+      users.set(user.id, user);
+      return issueSession(sessions, user);
+    }));
   }
 
   const authorization = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{32})$/)?.[1];
@@ -209,27 +237,28 @@ async function route(req, res) {
   const input = await body(req, path === '/api/relay' ? relayLimit : undefined);
   if (method === 'POST' && path === '/api/events') return stream(res, user, active, sessionId, input);
   if (method === 'POST' && path === '/api/logout') {
-    sessions.delete(sessionId);
-    save();
+    await changeMetadata(({ sessions }) => sessions.delete(sessionId));
     if (connections.get(user.id)?.sessionId === sessionId) connections.get(user.id).res.end();
     return json(res, {});
   }
   if (method === 'PATCH' && path === '/api/profile') {
     const name = clean(input.name, 40);
     if (!name || !['online', 'away', 'offline'].includes(input.status)) fail(400, 'Check your name and status.');
-    user.name = name;
+    const updated = await changeMetadata(({ users }) => {
+      const account = users.get(user.id);
+      account.name = name;
+      return account;
+    });
     presence.set(user.id, input.status);
-    save();
     refreshMemberships(user.id);
-    return json(res, profile(user));
+    return json(res, profile(updated));
   }
   if (method === 'POST' && path === '/api/junctions') {
     const name = clean(input.name, 50);
     if (!name) fail(400, 'Enter a Junction name.');
     const junction = { id: randomUUID(), name, owner: user.id, invite: token(), members: [user.id],
       rooms: [{ id: randomUUID(), name: 'general', kind: 'text', topic: 'A little bit of everything.' }] };
-    junctions.set(junction.id, junction);
-    save();
+    await changeMetadata(({ junctions }) => junctions.set(junction.id, junction));
     return json(res, summary(junction, user), 201);
   }
   if (method === 'POST' && path === '/api/junctions/join') {
@@ -237,9 +266,13 @@ async function route(req, res) {
     const junction = [...junctions.values()].find(item => item.invite === invite);
     if (!junction) fail(404, 'That Junction invite is invalid.');
     if (!junction.members.includes(user.id)) {
-      junction.members.push(user.id);
-      save();
-      refresh(junction);
+      const updated = await changeMetadata(({ junctions }) => {
+        const current = junctions.get(junction.id);
+        if (!current.members.includes(user.id)) current.members.push(user.id);
+        return current;
+      });
+      refresh(updated);
+      return json(res, summary(updated, user));
     }
     return json(res, summary(junction, user));
   }
@@ -256,11 +289,14 @@ async function route(req, res) {
     const kind = input.kind;
     const name = clean(input.name, 40);
     if (!['text', 'voice'].includes(kind) || !name || (kind === 'text' && !/^[a-z0-9][a-z0-9-]*$/.test(name))) fail(400, 'Use lowercase letters, numbers, or hyphens for text channels.');
-    if (junction.rooms.some(room => room.name.toLowerCase() === name.toLowerCase())) fail(409, 'A channel already has that name.');
     const room = { id: randomUUID(), name, kind, topic: clean(input.topic, 150) };
-    junction.rooms.push(room);
-    save();
-    refresh(junction);
+    const updated = await changeMetadata(({ junctions }) => {
+      const current = junctions.get(junction.id);
+      if (current.rooms.some(room => room.name.toLowerCase() === name.toLowerCase())) fail(409, 'A channel already has that name.');
+      current.rooms.push(room);
+      return current;
+    });
+    refresh(updated);
     return json(res, room, 201);
   }
 

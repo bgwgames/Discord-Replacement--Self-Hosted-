@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: relay
+    runtime: docker
+    plan: free
+    branch: master
+    healthCheckPath: /api/info
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: RELAY_REQUIRE_DATABASE
+        value: "1"
+      - key: DATABASE_URL
+        sync: false

@@ -8,12 +8,14 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Device } from './desktop/device.mjs';
+import pg from 'pg';
 
-async function start(dataDir) {
+async function start(dataDir, databaseUrl = '') {
   const processHandle = spawn(process.execPath, ['server.mjs'], {
     env: {
       ...process.env,
-      HOST: '127.0.0.1', PORT: '0', DATA_DIR: dataDir,
+      HOST: '127.0.0.1', PORT: '0', DATA_DIR: dataDir, DATABASE_URL: databaseUrl,
+      RELAY_REQUIRE_DATABASE: databaseUrl ? '1' : '0', RENDER: 'false',
       ALLOWED_ORIGINS: 'https://client.example', ICE_SERVERS: '[{"urls":"stun:stun.example:3478"}]',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -96,15 +98,30 @@ test('Relay only persists accounts and Junctions while libsignal delivers local-
   let bobDevice;
   let aliceLive;
   let bobLive;
+  let database;
+  let databaseUrl = '';
+  const schema = 'relay_test_' + randomUUID().replaceAll('-', '');
   t.after(async () => {
     aliceLive?.close();
     bobLive?.close();
     await server?.stop();
     aliceDevice?.db.close();
     bobDevice?.db.close();
+    if (database) {
+      try { await database.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE'); }
+      finally { await database.end(); }
+    }
     await rm(directory, { force: true, recursive: true });
   });
-  server = await start(serverDir);
+  if (process.env.TEST_DATABASE_URL) {
+    database = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await database.connect();
+    await database.query('CREATE SCHEMA ' + schema);
+    const target = new URL(process.env.TEST_DATABASE_URL);
+    target.searchParams.set('options', '-c search_path=' + schema);
+    databaseUrl = target.href;
+  }
+  server = await start(serverDir, databaseUrl);
   assert.equal((await api(server, 'info')).protocol, 2);
   const preflight = await fetch(server.origin + '/api/events', {
     method: 'OPTIONS', headers: { Origin: 'relay://app', 'Access-Control-Request-Method': 'POST' },
@@ -183,8 +200,16 @@ test('Relay only persists accounts and Junctions while libsignal delivers local-
   assert.equal(offline.forwarded, false);
   await api(server, 'messages' + suffix, { token: alice.token, expected: 404 });
 
-  const persisted = await readFile(join(serverDir, 'relay.json'), 'utf8');
-  assert.deepEqual((await readdir(serverDir)).sort(), ['relay.json']);
+  let persisted;
+  if (database) {
+    const { rows } = await database.query('SELECT metadata FROM ' + schema + '.relay_metadata');
+    assert.equal(rows.length, 1);
+    persisted = JSON.stringify(rows[0].metadata);
+    await assert.rejects(readdir(serverDir), { code: 'ENOENT' });
+  } else {
+    persisted = await readFile(join(serverDir, 'relay.json'), 'utf8');
+    assert.deepEqual((await readdir(serverDir)).sort(), ['relay.json']);
+  }
   assert.deepEqual(Object.keys(JSON.parse(persisted)).sort(), ['junctions', 'sessions', 'users']);
   for (const forbidden of [plaintext, first.ciphertext, 'private.txt', 'private-file-content', 'test-SDP',
     aliceDevice.bundle().identity, bobDevice.bundle().identity, 'test-password', dm]) {
@@ -197,7 +222,7 @@ test('Relay only persists accounts and Junctions while libsignal delivers local-
 
   aliceLive.close();
   await server.stop();
-  server = await start(serverDir);
+  server = await start(serverDir, databaseUrl);
   assert.equal((await api(server, 'state' + suffix, { token: alice.token })).name, 'Friends');
   assert.equal((await api(server, 'state' + suffix, { token: alice.token })).members.find(user => user.id === bob.user.id).status, 'offline');
 });

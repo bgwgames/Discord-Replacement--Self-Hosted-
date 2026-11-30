@@ -12,7 +12,8 @@
     "client": "electron ."
   },
   "dependencies": {
-    "@signalapp/libsignal-client": "0.108.7"
+    "@signalapp/libsignal-client": "0.108.7",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "electron": "45.5.0"
